@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="capGrad" x1="8" y1="8" x2="56" y2="56" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#00E5FF"/>
+      <stop offset="100%" stop-color="#2979FF"/>
+    </linearGradient>
+  </defs>
+  <polygon points="32,4 56,18 56,46 32,60 8,46 8,18" stroke="url(#capGrad)" stroke-width="3" fill="#0B1325"/>
+  <circle cx="32" cy="32" r="14" stroke="#00E5FF" stroke-width="2.5" stroke-dasharray="6 4"/>
+  <circle cx="32" cy="32" r="6" fill="url(#capGrad)"/>
+</svg>
