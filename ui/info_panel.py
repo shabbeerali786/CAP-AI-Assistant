@@ -5,6 +5,7 @@ from datetime import datetime
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QScrollArea, QVBoxLayout, QWidget
 
+from modules.app_launcher import is_launcher_available
 from ui import APP_VERSION, SYSTEM_NAME, apply_neon_glow
 
 
@@ -56,6 +57,16 @@ class InfoPanel(QFrame):
 
         status_layout.addWidget(status_caption)
         status_layout.addLayout(status_row)
+
+        launcher_active = is_launcher_available()
+        app_ctrl_text = "Application Control: Active" if launcher_active else "Application Control: Inactive"
+        self.app_control_status = QLabel(app_ctrl_text)
+        self.app_control_status.setStyleSheet(
+            "color: #00E5FF; font-size: 12px; font-weight: 600;"
+            if launcher_active
+            else "color: #64748B; font-size: 12px; font-weight: 600;"
+        )
+        status_layout.addWidget(self.app_control_status)
         outer_layout.addWidget(status_card)
 
         # Current Date and Time card
@@ -125,6 +136,7 @@ class InfoPanel(QFrame):
 
         capabilities = [
             ("File Search & Open", True),
+            ("Application Control", launcher_active),
             ("Voice Recognition", False),
             ("Text-to-Speech", False),
             ("AI Reasoning API", False),

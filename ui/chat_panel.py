@@ -21,6 +21,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from modules.app_launcher import (
+    APPROVED_APPS,
+    AppLaunchWorker,
+    LaunchResult,
+    parse_launch_command,
+)
 from modules.file_search import (
     FileSearchResult,
     FileSearchWorker,
@@ -231,6 +237,7 @@ class ChatPanel(QWidget):
         self._approved_folders_provider = approved_folders_provider or get_default_approved_folders
         self._messages: list[dict] = []
         self._active_worker: FileSearchWorker | None = None
+        self._launch_worker: AppLaunchWorker | None = None
         self._build_ui()
         self.reset_to_welcome()
 
@@ -288,7 +295,7 @@ class ChatPanel(QWidget):
         self.welcome_label.setWordWrap(True)
 
         hero_hint = QLabel(
-            "Ask CAP AI to search approved folders (e.g., 'Find my Python files') or chat below."
+            "Ask CAP AI to open approved apps (e.g., 'Open Chrome') or search approved files (e.g., 'Find my Python files')."
         )
         hero_hint.setObjectName("WelcomeHint")
         hero_hint.setWordWrap(True)
@@ -433,12 +440,17 @@ class ChatPanel(QWidget):
         scrollbar.setValue(scrollbar.maximum())
 
     def shutdown_worker(self) -> None:
-        """Cancel and wait for any active file-search worker thread."""
+        """Cancel and wait for any active file-search or app-launch worker thread."""
         if self._active_worker is not None:
             self._active_worker.cancel()
             self._active_worker.wait(2000)
             self._active_worker.deleteLater()
             self._active_worker = None
+            self.search_status_frame.hide()
+        if self._launch_worker is not None:
+            self._launch_worker.wait(2000)
+            self._launch_worker.deleteLater()
+            self._launch_worker = None
             self.search_status_frame.hide()
 
     def reset_to_welcome(self) -> None:
@@ -456,25 +468,57 @@ class ChatPanel(QWidget):
         self.chat_cleared.emit()
 
     def send_message(self) -> None:
-        """Handle user input: run local file search when requested, else Phase 1 reply."""
+        """Handle user input: launch approved apps, search approved files, or reply."""
         user_text = self.input_edit.text().strip()
         if not user_text:
             return
 
-        if self._active_worker is not None and self._active_worker.isRunning():
+        if (self._active_worker is not None and self._active_worker.isRunning()) or (
+            self._launch_worker is not None and self._launch_worker.isRunning()
+        ):
             return
 
         self.input_edit.clear()
         self._add_bubble("You", user_text, is_user=True)
 
-        search_query = parse_search_query(user_text)
-        if search_query is not None:
-            self._start_file_search(user_text, search_query)
+        app_id = parse_launch_command(user_text)
+        if app_id is not None:
+            self._start_app_launch(user_text, app_id)
         else:
-            self._add_bubble(APP_NAME, DEFAULT_REPLY, is_user=False)
-            self.message_sent.emit(user_text, DEFAULT_REPLY)
+            search_query = parse_search_query(user_text)
+            if search_query is not None:
+                self._start_file_search(user_text, search_query)
+            else:
+                self._add_bubble(APP_NAME, DEFAULT_REPLY, is_user=False)
+                self.message_sent.emit(user_text, DEFAULT_REPLY)
 
         self.input_edit.setFocus()
+
+    def _start_app_launch(self, user_text: str, app_id: str) -> None:
+        """Launch an allowlisted application in a background QThread without blocking UI."""
+        spec = APPROVED_APPS.get(app_id)
+        display_name = spec.display_name if spec else app_id
+        self.search_status_label.setText(f"Launching {display_name}...")
+        self.search_status_frame.show()
+        self.send_btn.setEnabled(False)
+
+        worker = AppLaunchWorker(app_id, parent=self)
+        self._launch_worker = worker
+        worker.launch_finished.connect(
+            lambda result, prompt=user_text: self._on_app_launch_finished(prompt, result)
+        )
+        worker.start()
+
+    def _on_app_launch_finished(self, user_text: str, result: LaunchResult) -> None:
+        self.search_status_frame.hide()
+        self.send_btn.setEnabled(True)
+        if self._launch_worker is not None:
+            self._launch_worker.wait(500)
+            self._launch_worker.deleteLater()
+            self._launch_worker = None
+
+        self._add_bubble(APP_NAME, result.message, is_user=False)
+        self.message_sent.emit(user_text, result.message)
 
     def _start_file_search(self, user_text: str, search_query) -> None:
         """Launch a non-blocking QThread file search across approved folders."""

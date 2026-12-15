@@ -17,6 +17,10 @@ A futuristic dark desktop assistant for Windows, built with Python 3.14 and PySi
 - **Non-Blocking Threaded Search**: Runs via `QThread` (`FileSearchWorker`) with live progress updates and safe handling of inaccessible folders.
 - **Safe Open File Action**: Select any matching result in the chat panel to open it with its Windows default application (path-validated against approved folders).
 
+### Phase 3: Application Control
+- **Allowlisted App Launching**: Open approved Windows applications and folders using natural-language commands such as `"Open Chrome"`, `"Launch VS Code"`, `"Open Notepad"`, `"Start Calculator"`, `"Open File Explorer"`, `"Open Windows Settings"`, and `"Open Downloads"`.
+- **Strict Security Allowlist**: Only the 7 approved applications/folders are permitted; no arbitrary paths, no `shell=True`, and non-blocking `QThread` execution.
+
 ## Project Structure
 
 ```text
@@ -27,6 +31,7 @@ CAP-AI-Assistant/
     .gitignore
     modules/
         __init__.py
+        app_launcher.py
         file_search.py
     ui/
         __init__.py
