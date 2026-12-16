@@ -275,17 +275,55 @@ def get_app_stylesheet() -> str:
     }
 
     QPushButton#MicBtn {
-        background-color: #0E172A;
-        color: #475569;
-        border: 1px solid #1A2640;
+        background-color: #10203D;
+        color: #38BDF8;
+        border: 1px solid #1E3A5F;
         border-radius: 11px;
         padding: 9px;
+    }
+
+    QPushButton#MicBtn:hover {
+        background-color: #162B52;
+        border: 1px solid #00E5FF;
+    }
+
+    QPushButton#MicBtn:checked {
+        background-color: #083344;
+        border: 2px solid #00E5FF;
     }
 
     QPushButton#MicBtn:disabled {
         background-color: #0C1324;
         color: #475569;
         border: 1px dashed #22304D;
+    }
+
+    QPushButton#StopSpeakBtn {
+        background-color: #101B33;
+        color: #7DD3FC;
+        border: 1px solid #1E3A5F;
+        border-radius: 10px;
+        padding: 8px 14px;
+        font-size: 13px;
+        font-weight: 600;
+    }
+
+    QPushButton#StopSpeakBtn:hover:enabled {
+        background-color: #162544;
+        color: #00E5FF;
+        border: 1px solid #00E5FF;
+    }
+
+    QPushButton#StopSpeakBtn:disabled {
+        background-color: #0B1222;
+        color: #475569;
+        border: 1px solid #16233B;
+    }
+
+    QFrame#VoiceStatusBar {
+        background-color: #09172E;
+        border: 1px solid #00B8FF;
+        border-radius: 12px;
     }
 
     /* ---------- Right Info Panel ---------- */
@@ -478,6 +516,57 @@ def get_app_stylesheet() -> str:
         background-color: #172E56;
         border: 1px solid #00E5FF;
         color: #00E5FF;
+    }
+
+    /* ---------- AI Confirmation & Header Controls ---------- */
+    QFrame#ActionConfirmCard {
+        background-color: #081226;
+        border: 1px solid #1E40AF;
+        border-radius: 10px;
+    }
+
+    QPushButton#ConfirmActionBtn {
+        background: qlineargradient(
+            x1: 0, y1: 0, x2: 1, y2: 1,
+            stop: 0 #00E5FF, stop: 1 #2979FF
+        );
+        color: #050811;
+        border: none;
+        border-radius: 8px;
+        padding: 6px 14px;
+        font-size: 12px;
+        font-weight: 700;
+    }
+
+    QPushButton#ConfirmActionBtn:hover {
+        background: qlineargradient(
+            x1: 0, y1: 0, x2: 1, y2: 1,
+            stop: 0 #4DF0FF, stop: 1 #448AFF
+        );
+    }
+
+    QPushButton#ConfirmActionBtn:disabled {
+        background: #13203B;
+        color: #475569;
+    }
+
+    QPushButton#CancelActionBtn {
+        background-color: #101B33;
+        color: #94A3B8;
+        border: 1px solid #1E3154;
+        border-radius: 8px;
+        padding: 6px 14px;
+        font-size: 12px;
+        font-weight: 600;
+    }
+
+    QPushButton#CancelActionBtn:hover {
+        border: 1px solid #64748B;
+        color: #E2E8F0;
+    }
+
+    QPushButton#CancelActionBtn:disabled {
+        color: #475569;
     }
 
     /* ---------- Scrollbars ---------- */

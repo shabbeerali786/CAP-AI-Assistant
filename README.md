@@ -21,6 +21,16 @@ A futuristic dark desktop assistant for Windows, built with Python 3.14 and PySi
 - **Allowlisted App Launching**: Open approved Windows applications and folders using natural-language commands such as `"Open Chrome"`, `"Launch VS Code"`, `"Open Notepad"`, `"Start Calculator"`, `"Open File Explorer"`, `"Open Windows Settings"`, and `"Open Downloads"`.
 - **Strict Security Allowlist**: Only the 7 approved applications/folders are permitted; no arbitrary paths, no `shell=True`, and non-blocking `QThread` execution.
 
+### Phase 4: Voice Assistant
+- **Offline Speech Recognition**: User-initiated English speech-to-text powered by `vosk` and `sounddevice` (in-memory capture, no stored recordings, no cloud uploads).
+- **Windows Text-to-Speech**: Non-blocking spoken responses using `PySide6.QtTextToSpeech` (`winrt` / `sapi`) with an immediate **Stop Speaking** control and optional **Speak Replies** toggle.
+- **Voice Command Integration**: Recognized voice transcripts flow directly into the existing Phase 1–5 chat, file-search, app-control, and AI pipeline.
+
+### Phase 5: Safe Command-Intent & Laptop Automation
+- **Local Command-Intent Engine (`modules/command_router.py`)**: 100% offline natural-language command understanding focused exclusively on Smart File Search, Application Control, Laptop Automation, and Voice Commands — no external AI APIs or general-purpose chatbot.
+- **Allowlisted Laptop Automation (`modules/laptop_automation.py`)**: Safe Windows 11 controls (`Battery Status`, `Disk Storage Status`, `Volume Up / Down / Mute`, `Wi-Fi Settings`, `Bluetooth Settings`, plus `Lock Laptop` and `Sleep Laptop`).
+- **Confirmation & Security**: Sensitive actions (`Lock Laptop`, `Sleep Laptop`, inferred actions) require explicit **Confirm / Cancel** approval in chat; arbitrary terminal commands, file deletion, and shutdown/restart are strictly blocked.
+
 ## Project Structure
 
 ```text
@@ -32,7 +42,12 @@ CAP-AI-Assistant/
     modules/
         __init__.py
         app_launcher.py
+        command_router.py
         file_search.py
+        laptop_automation.py
+        speech_recognition.py
+        text_to_speech.py
+        voice_assistant.py
     ui/
         __init__.py
         main_window.py
@@ -42,6 +57,7 @@ CAP-AI-Assistant/
         settings_page.py
     assets/
         icons/
+        models/
 ```
 
 ## Setup & Run

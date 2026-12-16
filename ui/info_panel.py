@@ -3,9 +3,12 @@
 from datetime import datetime
 
 from PySide6.QtCore import Qt, QTimer
+from PySide6.QtTextToSpeech import QTextToSpeech
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QScrollArea, QVBoxLayout, QWidget
 
 from modules.app_launcher import is_launcher_available
+from modules.laptop_automation import is_laptop_automation_available
+from modules.speech_recognition import is_speech_recognition_available
 from ui import APP_VERSION, SYSTEM_NAME, apply_neon_glow
 
 
@@ -67,6 +70,18 @@ class InfoPanel(QFrame):
             else "color: #64748B; font-size: 12px; font-weight: 600;"
         )
         status_layout.addWidget(self.app_control_status)
+
+        automation_active = is_laptop_automation_available()
+        self.automation_status = QLabel(
+            "Laptop Automation: Active" if automation_active else "Laptop Automation: Inactive"
+        )
+        self.automation_status.setWordWrap(True)
+        self.automation_status.setStyleSheet(
+            "color: #00E5FF; font-size: 12px; font-weight: 600;"
+            if automation_active
+            else "color: #64748B; font-size: 12px; font-weight: 600;"
+        )
+        status_layout.addWidget(self.automation_status)
         outer_layout.addWidget(status_card)
 
         # Current Date and Time card
@@ -134,14 +149,16 @@ class InfoPanel(QFrame):
         cap_layout.setContentsMargins(0, 0, 2, 0)
         cap_layout.setSpacing(8)
 
+        speech_active = is_speech_recognition_available()
+        tts_active = bool(QTextToSpeech.availableEngines())
+
         capabilities = [
             ("File Search & Open", True),
             ("Application Control", launcher_active),
-            ("Voice Recognition", False),
-            ("Text-to-Speech", False),
-            ("AI Reasoning API", False),
-            ("Terminal Automation", False),
-            ("Windows Controls", False),
+            ("Laptop Automation", automation_active),
+            ("Voice Recognition", speech_active),
+            ("Text-to-Speech", tts_active),
+            ("Local Intent Engine", True),
         ]
 
         for name, is_active in capabilities:

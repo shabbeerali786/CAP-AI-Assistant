@@ -150,11 +150,19 @@ class SettingsPage(QWidget):
         folders_layout.addLayout(btn_row)
         content_layout.addWidget(folders_card)
 
+        # Command-Intent & Automation Summary
+        cmd_summary = (
+            "Mode: 100% Offline Local Command-Intent Engine\n"
+            "Capabilities: Smart File Search, Allowlisted App Control, "
+            "Safe Laptop Automation (Confirmation for sensitive actions), and Offline Voice."
+        )
+        content_layout.addWidget(_create_info_row_card("Command Engine", cmd_summary))
+
         # About information inside Settings
         about_text = (
             f"{APP_NAME} is a futuristic Windows desktop assistant platform built with "
-            "Python 3.14 and PySide6. Phase 1 establishes the local dark neon UI shell; "
-            "Phase 2 adds safe local file search across approved user folders."
+            "Python 3.14 and PySide6, focused exclusively on local Smart File Search, "
+            "Application Control, Laptop Automation, and Offline Voice Commands."
         )
         content_layout.addWidget(_create_info_row_card("About Information", about_text))
         content_layout.addStretch(1)

@@ -8,6 +8,7 @@ from typing import Callable
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPen, QRadialGradient
 from PySide6.QtWidgets import (
+    QCheckBox,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -25,16 +26,21 @@ from modules.app_launcher import (
     APPROVED_APPS,
     AppLaunchWorker,
     LaunchResult,
-    parse_launch_command,
 )
+from modules.command_router import CommandIntent, recognize_command_intent
 from modules.file_search import (
     FileSearchResult,
     FileSearchWorker,
     SearchResponse,
     get_default_approved_folders,
     open_approved_file,
-    parse_search_query,
 )
+from modules.laptop_automation import (
+    APPROVED_AUTOMATION_ACTIONS,
+    AutomationResult,
+    AutomationWorker,
+)
+from modules.voice_assistant import VoiceAssistantController
 from ui import (
     APP_NAME,
     DEFAULT_REPLY,
@@ -122,6 +128,9 @@ class AIAssistantVisual(QWidget):
 class MessageBubble(QFrame):
     """Single chat message bubble aligned left (assistant) or right (user)."""
 
+    action_confirmed = Signal(object)
+    action_cancelled = Signal(object)
+
     def __init__(
         self,
         sender: str,
@@ -130,15 +139,20 @@ class MessageBubble(QFrame):
         is_user: bool,
         results: list[FileSearchResult] | None = None,
         approved_roots_provider: Callable[[], list[Path]] | None = None,
+        pending_action: CommandIntent | None = None,
         parent=None,
     ):
         super().__init__(parent)
         self.setObjectName("UserBubble" if is_user else "AssistantBubble")
         self.setMaximumWidth(760)
         self._approved_roots_provider = approved_roots_provider or get_default_approved_folders
+        self._pending_action = pending_action
         self.results_list: QListWidget | None = None
         self.open_btn: QPushButton | None = None
         self.status_feedback: QLabel | None = None
+        self.confirm_btn: QPushButton | None = None
+        self.cancel_btn: QPushButton | None = None
+        self.confirm_status_label: QLabel | None = None
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 12, 16, 12)
@@ -168,8 +182,65 @@ class MessageBubble(QFrame):
         if results:
             self._build_results_section(layout, results)
 
+        if pending_action is not None:
+            self._build_confirmation_section(layout, pending_action)
+
         if not is_user:
             apply_neon_glow(self, "#00E5FF", blur_radius=16, alpha=40)
+
+    def _build_confirmation_section(self, layout: QVBoxLayout, action: CommandIntent) -> None:
+        confirm_card = QFrame()
+        confirm_card.setObjectName("ActionConfirmCard")
+        card_layout = QVBoxLayout(confirm_card)
+        card_layout.setContentsMargins(12, 10, 12, 10)
+        card_layout.setSpacing(8)
+
+        self.confirm_status_label = QLabel(f"Confirm Action: {action.confirmation_description}")
+        self.confirm_status_label.setStyleSheet("color: #7DD3FC; font-size: 12px; font-weight: 600;")
+        self.confirm_status_label.setWordWrap(True)
+
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(8)
+
+        self.confirm_btn = QPushButton("Confirm")
+        self.confirm_btn.setObjectName("ConfirmActionBtn")
+        self.confirm_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.confirm_btn.clicked.connect(self._on_confirm_clicked)
+
+        self.cancel_btn = QPushButton("Cancel")
+        self.cancel_btn.setObjectName("CancelActionBtn")
+        self.cancel_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.cancel_btn.clicked.connect(self._on_cancel_clicked)
+
+        btn_row.addWidget(self.confirm_btn)
+        btn_row.addWidget(self.cancel_btn)
+        btn_row.addStretch(1)
+
+        card_layout.addWidget(self.confirm_status_label)
+        card_layout.addLayout(btn_row)
+        layout.addWidget(confirm_card)
+
+    def _on_confirm_clicked(self) -> None:
+        if self.confirm_btn is not None:
+            self.confirm_btn.setEnabled(False)
+        if self.cancel_btn is not None:
+            self.cancel_btn.setEnabled(False)
+        if self.confirm_status_label is not None:
+            self.confirm_status_label.setStyleSheet("color: #00E5FF; font-size: 12px; font-weight: 600;")
+            self.confirm_status_label.setText("Confirmed — running action...")
+        if self._pending_action is not None:
+            self.action_confirmed.emit(self._pending_action)
+
+    def _on_cancel_clicked(self) -> None:
+        if self.confirm_btn is not None:
+            self.confirm_btn.setEnabled(False)
+        if self.cancel_btn is not None:
+            self.cancel_btn.setEnabled(False)
+        if self.confirm_status_label is not None:
+            self.confirm_status_label.setStyleSheet("color: #94A3B8; font-size: 12px; font-weight: 600;")
+            self.confirm_status_label.setText("Action cancelled by user.")
+        if self._pending_action is not None:
+            self.action_cancelled.emit(self._pending_action)
 
     def _build_results_section(self, layout: QVBoxLayout, results: list[FileSearchResult]) -> None:
         self.results_list = QListWidget()
@@ -227,18 +298,26 @@ class MessageBubble(QFrame):
 
 
 class ChatPanel(QWidget):
-    """Main chat area with AI assistant visual, messages, file search, and clear action."""
+    """Main chat area with AI visual, file search, app control, laptop automation, and voice."""
 
     message_sent = Signal(str, str)
     chat_cleared = Signal()
 
-    def __init__(self, approved_folders_provider: Callable[[], list[Path]] | None = None, parent=None):
+    def __init__(
+        self,
+        approved_folders_provider: Callable[[], list[Path]] | None = None,
+        voice_assistant: VoiceAssistantController | None = None,
+        parent=None,
+    ):
         super().__init__(parent)
         self._approved_folders_provider = approved_folders_provider or get_default_approved_folders
+        self.voice_assistant = voice_assistant or VoiceAssistantController(parent=self)
         self._messages: list[dict] = []
         self._active_worker: FileSearchWorker | None = None
         self._launch_worker: AppLaunchWorker | None = None
+        self._automation_worker: AutomationWorker | None = None
         self._build_ui()
+        self._connect_voice_signals()
         self.reset_to_welcome()
 
     def _build_ui(self) -> None:
@@ -257,19 +336,35 @@ class ChatPanel(QWidget):
         title_col.setSpacing(2)
         page_title = QLabel("CAP AI Console")
         page_title.setObjectName("PageTitle")
-        page_subtitle = QLabel("Futuristic Desktop Assistant Interface • Local Mode")
+        page_subtitle = QLabel("File Search • App Control • Laptop Automation • Voice")
         page_subtitle.setObjectName("PageSubtitle")
         title_col.addWidget(page_title)
         title_col.addWidget(page_subtitle)
+
+        self.speak_replies_checkbox = QCheckBox("Speak Replies")
+        self.speak_replies_checkbox.setObjectName("NeonToggle")
+        self.speak_replies_checkbox.setChecked(True)
+        self.speak_replies_checkbox.setToolTip("Optionally speak CAP AI replies using Windows TTS")
+        self.speak_replies_checkbox.toggled.connect(self._on_speak_toggle)
+
+        self.stop_speaking_btn = QPushButton("Stop Speaking")
+        self.stop_speaking_btn.setObjectName("StopSpeakBtn")
+        self.stop_speaking_btn.setEnabled(False)
+        self.stop_speaking_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.stop_speaking_btn.setToolTip("Stop CAP AI voice playback immediately")
+        self.stop_speaking_btn.clicked.connect(self.voice_assistant.stop_speaking)
 
         self.clear_btn = QPushButton("  Clear Chat")
         self.clear_btn.setObjectName("ClearChatBtn")
         self.clear_btn.setIcon(get_icon("clear.svg"))
         self.clear_btn.setIconSize(QSize(16, 16))
         self.clear_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.clear_btn.setToolTip("Clear visible chat messages")
         self.clear_btn.clicked.connect(self.clear_chat)
 
         header_layout.addLayout(title_col, 1)
+        header_layout.addWidget(self.speak_replies_checkbox)
+        header_layout.addWidget(self.stop_speaking_btn)
         header_layout.addWidget(self.clear_btn)
         root_layout.addWidget(top_header)
 
@@ -295,7 +390,7 @@ class ChatPanel(QWidget):
         self.welcome_label.setWordWrap(True)
 
         hero_hint = QLabel(
-            "Ask CAP AI to open approved apps (e.g., 'Open Chrome') or search approved files (e.g., 'Find my Python files')."
+            "Try 'Find my Python files', 'Open Chrome', 'Check battery status', or click the mic for voice commands."
         )
         hero_hint.setObjectName("WelcomeHint")
         hero_hint.setWordWrap(True)
@@ -342,6 +437,26 @@ class ChatPanel(QWidget):
         self.search_status_frame.hide()
         root_layout.addWidget(self.search_status_frame)
 
+        # Voice listening / processing status banner
+        self.voice_status_frame = QFrame()
+        self.voice_status_frame.setObjectName("VoiceStatusBar")
+        voice_layout = QHBoxLayout(self.voice_status_frame)
+        voice_layout.setContentsMargins(14, 9, 14, 9)
+        voice_layout.setSpacing(10)
+
+        self.voice_status_label = QLabel("Listening... Speak into your microphone")
+        self.voice_status_label.setStyleSheet("color: #00E5FF; font-size: 13px; font-weight: 600;")
+
+        self.stop_listening_btn = QPushButton("Stop Listening")
+        self.stop_listening_btn.setObjectName("SecondaryBtn")
+        self.stop_listening_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.stop_listening_btn.clicked.connect(self.voice_assistant.stop_listening)
+
+        voice_layout.addWidget(self.voice_status_label, 1)
+        voice_layout.addWidget(self.stop_listening_btn)
+        self.voice_status_frame.hide()
+        root_layout.addWidget(self.voice_status_frame)
+
         # Bottom input bar
         input_bar = QFrame()
         input_bar.setObjectName("InputBar")
@@ -355,20 +470,23 @@ class ChatPanel(QWidget):
         self.mic_btn.setIcon(get_icon("mic.svg"))
         self.mic_btn.setIconSize(QSize(18, 18))
         self.mic_btn.setFixedSize(40, 40)
-        self.mic_btn.setEnabled(False)
-        self.mic_btn.setToolTip("Microphone input is a placeholder for a future phase.")
+        self.mic_btn.setEnabled(True)
+        self.mic_btn.setCheckable(True)
+        self.mic_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.mic_btn.setToolTip("Click to speak to CAP AI (click again to stop)")
+        self.mic_btn.clicked.connect(self.voice_assistant.toggle_listening)
 
         self.input_edit = QLineEdit()
         self.input_edit.setObjectName("ChatInput")
         self.input_edit.setPlaceholderText("Message CAP AI... (Press Enter to send)")
-        self.input_edit.returnPressed.connect(self.send_message)
+        self.input_edit.returnPressed.connect(lambda: self.send_message(source="text"))
 
         self.send_btn = QPushButton("  Send")
         self.send_btn.setObjectName("SendBtn")
         self.send_btn.setIcon(get_icon("send.svg"))
         self.send_btn.setIconSize(QSize(16, 16))
         self.send_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.send_btn.clicked.connect(self.send_message)
+        self.send_btn.clicked.connect(lambda _checked=False: self.send_message(source="text"))
         apply_neon_glow(self.send_btn, "#00E5FF", blur_radius=18, alpha=80)
 
         input_layout.addWidget(self.mic_btn)
@@ -400,6 +518,7 @@ class ChatPanel(QWidget):
         is_user: bool,
         timestamp: str | None = None,
         results: list[FileSearchResult] | None = None,
+        pending_action: CommandIntent | None = None,
     ) -> None:
         """Append a message bubble to the chat stream and scroll to bottom."""
         stamp = timestamp or datetime.now().strftime("%I:%M %p").lstrip("0")
@@ -422,7 +541,10 @@ class ChatPanel(QWidget):
             is_user=is_user,
             results=results,
             approved_roots_provider=self._approved_folders_provider,
+            pending_action=pending_action,
         )
+        if pending_action is not None:
+            bubble.action_confirmed.connect(self._execute_confirmed_action)
 
         if is_user:
             row_layout.addStretch(1)
@@ -435,12 +557,61 @@ class ChatPanel(QWidget):
         self.messages_layout.insertLayout(insert_index, row_layout)
         QTimer.singleShot(20, self._scroll_to_bottom)
 
+    def _connect_voice_signals(self) -> None:
+        self.voice_assistant.state_changed.connect(self._on_voice_state_changed)
+        self.voice_assistant.partial_transcript.connect(self._on_partial_transcript)
+        self.voice_assistant.transcript_ready.connect(self._on_voice_transcript_ready)
+        self.voice_assistant.voice_error.connect(self._on_voice_error)
+        self.voice_assistant.speaking_changed.connect(self._on_speaking_changed)
+
+    def _on_voice_state_changed(self, state: str) -> None:
+        if state == "listening":
+            self.mic_btn.setChecked(True)
+            self.voice_status_label.setText("Listening... Speak into your microphone")
+            self.stop_listening_btn.show()
+            self.voice_status_frame.show()
+        elif state == "processing":
+            self.mic_btn.setChecked(True)
+            self.voice_status_label.setText("Processing speech...")
+            self.stop_listening_btn.hide()
+            self.voice_status_frame.show()
+        elif state == "speaking":
+            self.mic_btn.setChecked(False)
+            self.voice_status_label.setText("CAP AI is speaking...")
+            self.stop_listening_btn.hide()
+            self.voice_status_frame.show()
+        else:
+            self.mic_btn.setChecked(False)
+            self.voice_status_frame.hide()
+
+    def _on_partial_transcript(self, partial: str) -> None:
+        if partial:
+            self.voice_status_label.setText(f'Listening: "{partial}"')
+
+    def _on_voice_transcript_ready(self, recognized_text: str) -> None:
+        self.input_edit.setText(recognized_text)
+        self.send_message(source="voice")
+
+    def _on_voice_error(self, error_message: str) -> None:
+        self._add_bubble(APP_NAME, error_message, is_user=False)
+
+    def _on_speaking_changed(self, is_speaking: bool) -> None:
+        self.stop_speaking_btn.setEnabled(is_speaking)
+
+    def _on_speak_toggle(self, enabled: bool) -> None:
+        self.voice_assistant.set_voice_output_enabled(enabled)
+
+    def _maybe_speak(self, text: str) -> None:
+        if self.speak_replies_checkbox.isChecked():
+            self.voice_assistant.speak_response(text)
+
     def _scroll_to_bottom(self) -> None:
         scrollbar = self.scroll_area.verticalScrollBar()
         scrollbar.setValue(scrollbar.maximum())
 
     def shutdown_worker(self) -> None:
-        """Cancel and wait for any active file-search or app-launch worker thread."""
+        """Cancel and wait for any active search, launch, automation, or voice worker."""
+        self.voice_assistant.shutdown()
         if self._active_worker is not None:
             self._active_worker.cancel()
             self._active_worker.wait(2000)
@@ -452,6 +623,12 @@ class ChatPanel(QWidget):
             self._launch_worker.deleteLater()
             self._launch_worker = None
             self.search_status_frame.hide()
+        if self._automation_worker is not None:
+            self._automation_worker.wait(2000)
+            self._automation_worker.deleteLater()
+            self._automation_worker = None
+            self.search_status_frame.hide()
+        self.send_btn.setEnabled(True)
 
     def reset_to_welcome(self) -> None:
         """Reset chat history to the initial CAP AI welcome greeting."""
@@ -467,32 +644,99 @@ class ChatPanel(QWidget):
         self.input_edit.setFocus()
         self.chat_cleared.emit()
 
-    def send_message(self) -> None:
-        """Handle user input: launch approved apps, search approved files, or reply."""
+    def send_message(self, source: str = "text") -> None:
+        """Route user input via safe command-intent recognition (File Search, App Control, Automation)."""
         user_text = self.input_edit.text().strip()
         if not user_text:
             return
 
-        if (self._active_worker is not None and self._active_worker.isRunning()) or (
-            self._launch_worker is not None and self._launch_worker.isRunning()
+        if (
+            (self._active_worker is not None and self._active_worker.isRunning())
+            or (self._launch_worker is not None and self._launch_worker.isRunning())
+            or (self._automation_worker is not None and self._automation_worker.isRunning())
         ):
             return
 
+        command_source = "voice" if source == "voice" else "text"
         self.input_edit.clear()
         self._add_bubble("You", user_text, is_user=True)
 
-        app_id = parse_launch_command(user_text)
-        if app_id is not None:
-            self._start_app_launch(user_text, app_id)
+        intent = recognize_command_intent(user_text, source=command_source)
+
+        # Bypass confirmation only for voice-triggered allowlisted application launches
+        auto_launch_voice_app = (
+            command_source == "voice"
+            and intent.intent_type == "app_launch"
+            and intent.app_id in APPROVED_APPS
+        )
+
+        if intent.requires_confirmation and not auto_launch_voice_app:
+            self._add_bubble(
+                APP_NAME,
+                intent.reply,
+                is_user=False,
+                pending_action=intent,
+            )
+            self.message_sent.emit(user_text, intent.reply)
+            self._maybe_speak(intent.reply)
+        elif intent.intent_type == "app_launch" and intent.app_id is not None:
+            self._start_app_launch(user_text, intent.app_id)
+        elif intent.intent_type == "file_search" and intent.search_query is not None:
+            self._start_file_search(intent.search_query_text or user_text, intent.search_query)
+        elif intent.intent_type == "laptop_automation" and intent.automation_action_id is not None:
+            self._start_laptop_automation(user_text, intent.automation_action_id, confirmed=False)
         else:
-            search_query = parse_search_query(user_text)
-            if search_query is not None:
-                self._start_file_search(user_text, search_query)
-            else:
-                self._add_bubble(APP_NAME, DEFAULT_REPLY, is_user=False)
-                self.message_sent.emit(user_text, DEFAULT_REPLY)
+            self._add_bubble(APP_NAME, intent.reply, is_user=False)
+            self.message_sent.emit(user_text, intent.reply)
+            self._maybe_speak(intent.reply)
 
         self.input_edit.setFocus()
+
+    def _execute_confirmed_action(self, intent: CommandIntent) -> None:
+        """Execute a validated Phase 2, 3, or 5 action after explicit user confirmation."""
+        if intent.intent_type == "app_launch" and intent.app_id in APPROVED_APPS:
+            self._start_app_launch(intent.confirmation_description, intent.app_id)
+        elif intent.intent_type == "file_search" and intent.search_query is not None:
+            self._start_file_search(
+                intent.search_query_text or intent.confirmation_description,
+                intent.search_query,
+            )
+        elif (
+            intent.intent_type == "laptop_automation"
+            and intent.automation_action_id in APPROVED_AUTOMATION_ACTIONS
+        ):
+            self._start_laptop_automation(
+                intent.confirmation_description,
+                intent.automation_action_id,
+                confirmed=True,
+            )
+
+    def _start_laptop_automation(self, user_text: str, action_id: str, confirmed: bool = False) -> None:
+        """Run an allowlisted laptop automation action in a background QThread."""
+        spec = APPROVED_AUTOMATION_ACTIONS.get(action_id)
+        display_name = spec.display_name if spec else action_id
+        self.search_status_label.setText(f"Running {display_name}...")
+        self.search_status_frame.show()
+        self.send_btn.setEnabled(False)
+
+        worker = AutomationWorker(action_id, confirmed=confirmed, parent=self)
+        self._automation_worker = worker
+        worker.automation_finished.connect(
+            lambda result, prompt=user_text: self._on_automation_finished(prompt, result)
+        )
+        worker.start()
+
+    def _on_automation_finished(self, user_text: str, result: AutomationResult) -> None:
+        self.search_status_frame.hide()
+        self.send_btn.setEnabled(True)
+        if self._automation_worker is not None:
+            self._automation_worker.wait(500)
+            self._automation_worker.deleteLater()
+            self._automation_worker = None
+
+        self._add_bubble(APP_NAME, result.message, is_user=False)
+        self.message_sent.emit(user_text, result.message)
+        self._maybe_speak(result.message)
 
     def _start_app_launch(self, user_text: str, app_id: str) -> None:
         """Launch an allowlisted application in a background QThread without blocking UI."""
@@ -519,6 +763,7 @@ class ChatPanel(QWidget):
 
         self._add_bubble(APP_NAME, result.message, is_user=False)
         self.message_sent.emit(user_text, result.message)
+        self._maybe_speak(result.message)
 
     def _start_file_search(self, user_text: str, search_query) -> None:
         """Launch a non-blocking QThread file search across approved folders."""
@@ -552,6 +797,7 @@ class ChatPanel(QWidget):
             reply_text = response.error_message
             self._add_bubble(APP_NAME, reply_text, is_user=False)
             self.message_sent.emit(user_text, reply_text)
+            self._maybe_speak(reply_text)
             return
 
         if not response.results:
@@ -566,6 +812,7 @@ class ChatPanel(QWidget):
             )
             self._add_bubble(APP_NAME, reply_text, is_user=False)
             self.message_sent.emit(user_text, reply_text)
+            self._maybe_speak(reply_text)
             return
 
         count = len(response.results)
@@ -588,6 +835,7 @@ class ChatPanel(QWidget):
             results=response.results,
         )
         self.message_sent.emit(user_text, header_text)
+        self._maybe_speak(header_text)
 
     def has_user_messages(self) -> bool:
         """Return True if at least one user message exists in the active chat."""
