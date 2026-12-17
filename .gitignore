@@ -16,3 +16,8 @@ env/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Packaging & build artifacts
+build/
+dist/
+packaging/Output/

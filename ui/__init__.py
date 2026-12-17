@@ -4,6 +4,8 @@ from pathlib import Path
 from PySide6.QtGui import QColor, QIcon
 from PySide6.QtWidgets import QGraphicsDropShadowEffect, QWidget
 
+from modules.app_paths import get_resource_path
+
 APP_NAME = "CAP AI"
 APP_SUBTITLE = "Computer Assistance Platform"
 APP_VERSION = "1.0.0"
@@ -13,16 +15,24 @@ THEME_NAME = "Futuristic Dark (Cyan & Electric Blue)"
 WELCOME_MESSAGE = "Hello! I am CAP AI, your personal computer assistant."
 DEFAULT_REPLY = "CAP AI interface is ready. More capabilities will be added soon."
 
-BASE_DIR = Path(__file__).resolve().parent.parent
-ICONS_DIR = BASE_DIR / "assets" / "icons"
+BASE_DIR = get_resource_path(".")
+ICONS_DIR = get_resource_path("assets/icons")
 
 
 def get_icon(filename: str) -> QIcon:
-    """Return a QIcon loaded from the local assets/icons directory."""
-    icon_file = ICONS_DIR / filename
+    """Return a QIcon loaded from the bundled assets/icons directory."""
+    icon_file = get_resource_path(Path("assets/icons") / filename)
     if icon_file.exists():
         return QIcon(str(icon_file))
     return QIcon()
+
+
+def get_app_window_icon() -> QIcon:
+    """Return the multi-resolution Windows .ico icon with SVG fallback."""
+    ico = get_icon("cap_ai.ico")
+    if not ico.isNull():
+        return ico
+    return get_icon("cap_ai_logo.svg")
 
 
 def apply_neon_glow(

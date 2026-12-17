@@ -1,12 +1,13 @@
 """Main chat interface, animated AI visual, and local chat history view."""
 
 from datetime import datetime
+import logging
 import math
 from pathlib import Path
 from typing import Callable
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPen, QRadialGradient
+from PySide6.QtGui import QColor, QGuiApplication, QLinearGradient, QPainter, QPen, QRadialGradient
 from PySide6.QtWidgets import (
     QCheckBox,
     QFrame,
@@ -40,7 +41,11 @@ from modules.laptop_automation import (
     AutomationResult,
     AutomationWorker,
 )
+from modules.system_controls import build_screenshot_path, get_screenshot_output_dir
+from modules.speech_recognition import SpeechRecognitionResult
 from modules.voice_assistant import VoiceAssistantController
+
+_VOICE_LOGGER = logging.getLogger("cap_ai.voice")
 from ui import (
     APP_NAME,
     DEFAULT_REPLY,
@@ -302,20 +307,26 @@ class ChatPanel(QWidget):
 
     message_sent = Signal(str, str)
     chat_cleared = Signal()
+    speak_replies_toggled = Signal(bool)
 
     def __init__(
         self,
         approved_folders_provider: Callable[[], list[Path]] | None = None,
         voice_assistant: VoiceAssistantController | None = None,
+        screenshot_dir: Path | None = None,
         parent=None,
     ):
         super().__init__(parent)
         self._approved_folders_provider = approved_folders_provider or get_default_approved_folders
         self.voice_assistant = voice_assistant or VoiceAssistantController(parent=self)
+        self._screenshot_dir = screenshot_dir or get_screenshot_output_dir()
         self._messages: list[dict] = []
         self._active_worker: FileSearchWorker | None = None
         self._launch_worker: AppLaunchWorker | None = None
         self._automation_worker: AutomationWorker | None = None
+        self._pending_voice_result: SpeechRecognitionResult | None = None
+        self.last_voice_debug: dict | None = None
+        self.voice_debug_history: list[dict] = []
         self._build_ui()
         self._connect_voice_signals()
         self.reset_to_welcome()
@@ -560,9 +571,15 @@ class ChatPanel(QWidget):
     def _connect_voice_signals(self) -> None:
         self.voice_assistant.state_changed.connect(self._on_voice_state_changed)
         self.voice_assistant.partial_transcript.connect(self._on_partial_transcript)
-        self.voice_assistant.transcript_ready.connect(self._on_voice_transcript_ready)
-        self.voice_assistant.voice_error.connect(self._on_voice_error)
+        self.voice_assistant.recognition_result_ready.connect(self._on_voice_recognition_result)
+        self.voice_assistant.voice_error_with_speech.connect(self._on_voice_error)
         self.voice_assistant.speaking_changed.connect(self._on_speaking_changed)
+        self.voice_assistant.wake_word_activated.connect(self._on_wake_word_activated)
+
+    def _on_wake_word_activated(self) -> None:
+        self.voice_status_label.setText('Activated by "Hey CAP" — Listening for command...')
+        self.stop_listening_btn.show()
+        self.voice_status_frame.show()
 
     def _on_voice_state_changed(self, state: str) -> None:
         if state == "listening":
@@ -589,29 +606,57 @@ class ChatPanel(QWidget):
             self.voice_status_label.setText(f'Listening: "{partial}"')
 
     def _on_voice_transcript_ready(self, recognized_text: str) -> None:
+        self._pending_voice_result = None
         self.input_edit.setText(recognized_text)
         self.send_message(source="voice")
 
-    def _on_voice_error(self, error_message: str) -> None:
+    def _on_voice_recognition_result(self, result: SpeechRecognitionResult) -> None:
+        self._pending_voice_result = result
+        self.input_edit.setText(result.text)
+        self.send_message(source="voice")
+
+    def _on_voice_error(self, error_message: str, spoken_message: str = "") -> None:
         self._add_bubble(APP_NAME, error_message, is_user=False)
+        speech_text = spoken_message or "Sorry, I couldn't hear you. Please try again."
+        self._maybe_speak(speech_text)
 
     def _on_speaking_changed(self, is_speaking: bool) -> None:
         self.stop_speaking_btn.setEnabled(is_speaking)
 
     def _on_speak_toggle(self, enabled: bool) -> None:
         self.voice_assistant.set_voice_output_enabled(enabled)
+        self.speak_replies_toggled.emit(enabled)
 
     def _maybe_speak(self, text: str) -> None:
         if self.speak_replies_checkbox.isChecked():
             self.voice_assistant.speak_response(text)
 
+    @staticmethod
+    def _short_error_for_speech(
+        visual_text: str,
+        fallback: str = "Sorry, that action couldn't be completed.",
+    ) -> str:
+        """Keep error TTS brief and natural while preserving detailed text in chat."""
+        cleaned = " ".join((visual_text or "").split())
+        if (
+            cleaned
+            and len(cleaned) <= 80
+            and ":" not in cleaned
+            and "(" not in cleaned
+        ):
+            return cleaned
+        return fallback
+
     def _scroll_to_bottom(self) -> None:
         scrollbar = self.scroll_area.verticalScrollBar()
         scrollbar.setValue(scrollbar.maximum())
 
-    def shutdown_worker(self) -> None:
-        """Cancel and wait for any active search, launch, automation, or voice worker."""
-        self.voice_assistant.shutdown()
+    def shutdown_worker(self, shutting_down: bool = False) -> None:
+        """Cancel and wait for active workers; tear down wake-word only on app shutdown."""
+        if shutting_down:
+            self.voice_assistant.shutdown()
+        else:
+            self.voice_assistant.stop_active_interaction()
         if self._active_worker is not None:
             self._active_worker.cancel()
             self._active_worker.wait(2000)
@@ -658,10 +703,44 @@ class ChatPanel(QWidget):
             return
 
         command_source = "voice" if source == "voice" else "text"
+        voice_meta = self._pending_voice_result if command_source == "voice" else None
+        self._pending_voice_result = None
         self.input_edit.clear()
-        self._add_bubble("You", user_text, is_user=True)
 
-        intent = recognize_command_intent(user_text, source=command_source)
+        if voice_meta is not None:
+            intent = recognize_command_intent(
+                user_text,
+                source=command_source,
+                confidence=voice_meta.confidence,
+                word_confidences=voice_meta.word_confidences,
+                alternatives=voice_meta.alternatives,
+                grammar_text=voice_meta.grammar_text,
+                grammar_confidence=voice_meta.grammar_confidence,
+                grammar_min_confidence=voice_meta.grammar_min_confidence,
+            )
+            debug_entry = {
+                "raw_transcript": voice_meta.raw_text or user_text,
+                "normalized_transcript": intent.normalized_transcript or user_text,
+                "confidence": voice_meta.confidence,
+                "alternatives": list(voice_meta.alternatives),
+                "grammar_text": voice_meta.grammar_text,
+                "grammar_confidence": voice_meta.grammar_confidence,
+                "audio_info": voice_meta.audio_info,
+                "was_normalized": intent.was_normalized,
+                "normalization_reason": intent.normalization_reason,
+                "is_ambiguous": intent.is_ambiguous,
+                "intent_type": intent.intent_type,
+            }
+            self.last_voice_debug = debug_entry
+            self.voice_debug_history.append(debug_entry)
+            if len(self.voice_debug_history) > 25:
+                del self.voice_debug_history[:-25]
+            _VOICE_LOGGER.debug("Voice routing decision: %s", debug_entry)
+        else:
+            intent = recognize_command_intent(user_text, source=command_source)
+
+        routed_text = intent.normalized_transcript or user_text
+        self._add_bubble("You", routed_text, is_user=True)
 
         # Bypass confirmation only for voice-triggered allowlisted application launches
         auto_launch_voice_app = (
@@ -677,23 +756,28 @@ class ChatPanel(QWidget):
                 is_user=False,
                 pending_action=intent,
             )
-            self.message_sent.emit(user_text, intent.reply)
-            self._maybe_speak(intent.reply)
+            self.message_sent.emit(routed_text, intent.reply)
+            self._maybe_speak(intent.spoken_reply or intent.reply)
         elif intent.intent_type == "app_launch" and intent.app_id is not None:
-            self._start_app_launch(user_text, intent.app_id)
+            self._start_app_launch(routed_text, intent.app_id)
         elif intent.intent_type == "file_search" and intent.search_query is not None:
-            self._start_file_search(intent.search_query_text or user_text, intent.search_query)
+            self._start_file_search(intent.search_query_text or routed_text, intent.search_query)
         elif intent.intent_type == "laptop_automation" and intent.automation_action_id is not None:
-            self._start_laptop_automation(user_text, intent.automation_action_id, confirmed=False)
+            self._start_laptop_automation(
+                routed_text,
+                intent.automation_action_id,
+                confirmed=False,
+                param=intent.action_param,
+            )
         else:
             self._add_bubble(APP_NAME, intent.reply, is_user=False)
-            self.message_sent.emit(user_text, intent.reply)
-            self._maybe_speak(intent.reply)
+            self.message_sent.emit(routed_text, intent.reply)
+            self._maybe_speak(intent.spoken_reply or intent.reply)
 
         self.input_edit.setFocus()
 
     def _execute_confirmed_action(self, intent: CommandIntent) -> None:
-        """Execute a validated Phase 2, 3, or 5 action after explicit user confirmation."""
+        """Execute a validated Phase 2, 3, 5, or 6 action after explicit user confirmation."""
         if intent.intent_type == "app_launch" and intent.app_id in APPROVED_APPS:
             self._start_app_launch(intent.confirmation_description, intent.app_id)
         elif intent.intent_type == "file_search" and intent.search_query is not None:
@@ -703,15 +787,71 @@ class ChatPanel(QWidget):
             )
         elif (
             intent.intent_type == "laptop_automation"
+            and intent.automation_action_id == "take_screenshot"
+        ):
+            self._capture_and_save_screenshot(intent.confirmation_description)
+        elif (
+            intent.intent_type == "laptop_automation"
             and intent.automation_action_id in APPROVED_AUTOMATION_ACTIONS
         ):
             self._start_laptop_automation(
                 intent.confirmation_description,
                 intent.automation_action_id,
                 confirmed=True,
+                param=intent.action_param,
             )
 
-    def _start_laptop_automation(self, user_text: str, action_id: str, confirmed: bool = False) -> None:
+    def _capture_and_save_screenshot(self, user_text: str) -> None:
+        """Capture the primary screen on the Qt GUI thread after user confirmation."""
+        try:
+            screen = QGuiApplication.primaryScreen()
+            if screen is None:
+                msg = "Could not capture screenshot: no active display screen detected."
+                self._add_bubble(APP_NAME, msg, is_user=False)
+                self.message_sent.emit(user_text, msg)
+                self._maybe_speak(self._short_error_for_speech(msg, fallback="Could not capture screenshot."))
+                return
+
+            pixmap = screen.grabWindow(0)
+            if pixmap.isNull():
+                msg = "Could not capture screenshot from the primary display."
+                self._add_bubble(APP_NAME, msg, is_user=False)
+                self.message_sent.emit(user_text, msg)
+                self._maybe_speak(self._short_error_for_speech(msg, fallback="Could not capture screenshot."))
+                return
+
+            output_path = build_screenshot_path(self._screenshot_dir)
+            if not pixmap.save(str(output_path), "PNG"):
+                msg = f"Failed to save screenshot to {output_path}."
+                self._add_bubble(APP_NAME, msg, is_user=False)
+                self.message_sent.emit(user_text, msg)
+                self._maybe_speak(self._short_error_for_speech(msg, fallback="Failed to save screenshot."))
+                return
+
+            result_item = FileSearchResult(
+                name=output_path.name,
+                path=output_path,
+                folder=str(output_path.parent),
+                file_type="PNG File",
+                is_dir=False,
+            )
+            msg = f"Screenshot captured and saved as {output_path.name}."
+            self._add_bubble(APP_NAME, msg, is_user=False, results=[result_item])
+            self.message_sent.emit(user_text, msg)
+            self._maybe_speak(msg)
+        except Exception as exc:
+            msg = f"Screenshot capture failed: {exc}"
+            self._add_bubble(APP_NAME, msg, is_user=False)
+            self.message_sent.emit(user_text, msg)
+            self._maybe_speak(self._short_error_for_speech(msg, fallback="Screenshot capture failed."))
+
+    def _start_laptop_automation(
+        self,
+        user_text: str,
+        action_id: str,
+        confirmed: bool = False,
+        param: int | None = None,
+    ) -> None:
         """Run an allowlisted laptop automation action in a background QThread."""
         spec = APPROVED_AUTOMATION_ACTIONS.get(action_id)
         display_name = spec.display_name if spec else action_id
@@ -719,7 +859,7 @@ class ChatPanel(QWidget):
         self.search_status_frame.show()
         self.send_btn.setEnabled(False)
 
-        worker = AutomationWorker(action_id, confirmed=confirmed, parent=self)
+        worker = AutomationWorker(action_id, confirmed=confirmed, param=param, parent=self)
         self._automation_worker = worker
         worker.automation_finished.connect(
             lambda result, prompt=user_text: self._on_automation_finished(prompt, result)
@@ -736,7 +876,8 @@ class ChatPanel(QWidget):
 
         self._add_bubble(APP_NAME, result.message, is_user=False)
         self.message_sent.emit(user_text, result.message)
-        self._maybe_speak(result.message)
+        spoken = result.message if result.success else self._short_error_for_speech(result.message)
+        self._maybe_speak(spoken)
 
     def _start_app_launch(self, user_text: str, app_id: str) -> None:
         """Launch an allowlisted application in a background QThread without blocking UI."""
@@ -763,7 +904,8 @@ class ChatPanel(QWidget):
 
         self._add_bubble(APP_NAME, result.message, is_user=False)
         self.message_sent.emit(user_text, result.message)
-        self._maybe_speak(result.message)
+        spoken = result.message if result.success else self._short_error_for_speech(result.message)
+        self._maybe_speak(spoken)
 
     def _start_file_search(self, user_text: str, search_query) -> None:
         """Launch a non-blocking QThread file search across approved folders."""
@@ -797,7 +939,12 @@ class ChatPanel(QWidget):
             reply_text = response.error_message
             self._add_bubble(APP_NAME, reply_text, is_user=False)
             self.message_sent.emit(user_text, reply_text)
-            self._maybe_speak(reply_text)
+            self._maybe_speak(
+                self._short_error_for_speech(
+                    reply_text,
+                    fallback="Sorry, I couldn't complete the file search.",
+                )
+            )
             return
 
         if not response.results:
@@ -812,7 +959,7 @@ class ChatPanel(QWidget):
             )
             self._add_bubble(APP_NAME, reply_text, is_user=False)
             self.message_sent.emit(user_text, reply_text)
-            self._maybe_speak(reply_text)
+            self._maybe_speak("No matching files were found.")
             return
 
         count = len(response.results)

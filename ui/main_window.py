@@ -1,12 +1,22 @@
-"""Main application window for CAP AI."""
+"""Main application window for CAP AI with system tray, settings persistence, and startup integration."""
 
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtWidgets import QHBoxLayout, QMainWindow, QStackedWidget, QWidget
+from PySide6.QtGui import QAction
+from PySide6.QtWidgets import (
+    QHBoxLayout,
+    QMainWindow,
+    QMenu,
+    QStackedWidget,
+    QSystemTrayIcon,
+    QWidget,
+)
 
+from modules.app_paths import AppSettings, load_settings, save_settings
 from modules.file_search import get_default_approved_folders
-from ui import APP_NAME, get_icon
+from modules.startup_manager import is_startup_enabled, set_startup_enabled
+from ui import APP_NAME, get_app_window_icon
 from ui.chat_panel import ChatHistoryPage, ChatPanel
 from ui.info_panel import InfoPanel
 from ui.settings_page import AboutPage, SettingsPage
@@ -14,21 +24,37 @@ from ui.sidebar import Sidebar
 
 
 class MainWindow(QMainWindow):
-    """Top-level maximized desktop window uniting Sidebar, center pages, and InfoPanel."""
+    """Top-level desktop window uniting Sidebar, center pages, InfoPanel, and System Tray."""
 
-    def __init__(self, parent=None):
+    def __init__(
+        self,
+        settings_path: Path | None = None,
+        started_in_background: bool = False,
+        enable_tray: bool = True,
+        parent=None,
+    ):
         super().__init__(parent)
         self.setWindowTitle(APP_NAME)
-        self.setWindowIcon(get_icon("cap_ai_logo.svg"))
+        self.setWindowIcon(get_app_window_icon())
         self.setMinimumSize(980, 640)
 
+        self._settings_path = settings_path
+        self._started_in_background = started_in_background
+        self._enable_tray = enable_tray
+        self._force_quit = False
         self._chat_sessions: list[dict] = []
         self._page_indices: dict[str, int] = {}
         self._default_approved_folders: list[Path] = get_default_approved_folders()
         self._user_approved_folders: list[Path] = []
+        self._settings = load_settings(self._settings_path)
+
+        self.tray_icon: QSystemTrayIcon | None = None
+        self.tray_wake_action: QAction | None = None
 
         self._build_ui()
         self._connect_signals()
+        self._setup_tray()
+        self._apply_loaded_settings()
 
     def _build_ui(self) -> None:
         root = QWidget()
@@ -70,19 +96,149 @@ class MainWindow(QMainWindow):
         self.sidebar.new_chat_requested.connect(self.start_new_chat)
         self.history_page.new_chat_requested.connect(self.start_new_chat)
         self.history_page.session_selected.connect(self.load_history_session)
-        self.settings_page.clock_format_changed.connect(self.info_panel.set_24_hour_clock)
+
+        self.settings_page.clock_format_changed.connect(self._on_clock_format_changed)
         self.settings_page.approved_folders_changed.connect(self._on_approved_folders_changed)
+        self.settings_page.wake_word_toggled.connect(self._on_wake_word_toggled)
+        self.settings_page.startup_toggled.connect(self._on_startup_toggled)
+
+        self.chat_panel.speak_replies_toggled.connect(self._on_speak_replies_toggled)
+        self.chat_panel.voice_assistant.wake_status_changed.connect(self._on_wake_status_changed)
+
+    def _setup_tray(self) -> None:
+        if not self._enable_tray or not QSystemTrayIcon.isSystemTrayAvailable():
+            return
+
+        tray = QSystemTrayIcon(get_app_window_icon(), self)
+        tray.setToolTip("CAP AI — Personal Computer Assistant")
+
+        menu = QMenu(self)
+        show_action = QAction("Show CAP AI", self)
+        show_action.triggered.connect(self.show_from_tray)
+
+        wake_action = QAction('Enable "Hey CAP" Wake Word', self)
+        wake_action.setCheckable(True)
+        wake_action.toggled.connect(self._on_tray_wake_toggled)
+
+        exit_action = QAction("Exit CAP AI", self)
+        exit_action.triggered.connect(self.exit_application)
+
+        menu.addAction(show_action)
+        menu.addAction(wake_action)
+        menu.addSeparator()
+        menu.addAction(exit_action)
+
+        tray.setContextMenu(menu)
+        tray.activated.connect(self._on_tray_activated)
+        tray.show()
+
+        self.tray_icon = tray
+        self.tray_wake_action = wake_action
+
+    def _apply_loaded_settings(self) -> None:
+        startup_active = is_startup_enabled()
+        self.settings_page.apply_settings(self._settings, startup_active)
+
+        self.info_panel.set_24_hour_clock(self._settings.use_24h_clock)
+
+        self.chat_panel.speak_replies_checkbox.blockSignals(True)
+        self.chat_panel.speak_replies_checkbox.setChecked(self._settings.speak_replies)
+        self.chat_panel.speak_replies_checkbox.blockSignals(False)
+        self.chat_panel.voice_assistant.set_voice_output_enabled(self._settings.speak_replies)
+
+        self._user_approved_folders = []
+        for folder_str in self._settings.approved_folders:
+            p = Path(folder_str)
+            try:
+                resolved = p.resolve(strict=True)
+                if resolved.is_dir() and resolved not in self._user_approved_folders:
+                    self._user_approved_folders.append(resolved)
+            except OSError:
+                continue
+
+        if self.tray_wake_action is not None:
+            self.tray_wake_action.blockSignals(True)
+            self.tray_wake_action.setChecked(self._settings.wake_word_enabled)
+            self.tray_wake_action.blockSignals(False)
+
+        if self._settings.wake_word_enabled:
+            self.chat_panel.voice_assistant.set_wake_word_enabled(True)
+
+    def _persist_current_settings(self) -> None:
+        self._settings = AppSettings(
+            use_24h_clock=self.settings_page.clock_24h_checkbox.isChecked(),
+            speak_replies=self.chat_panel.speak_replies_checkbox.isChecked(),
+            wake_word_enabled=self.settings_page.wake_word_checkbox.isChecked(),
+            start_with_windows=self.settings_page.startup_checkbox.isChecked(),
+            approved_folders=[str(p) for p in self._user_approved_folders],
+        )
+        save_settings(self._settings, self._settings_path)
+
+    def _on_clock_format_changed(self, enabled: bool) -> None:
+        self.info_panel.set_24_hour_clock(enabled)
+        self._persist_current_settings()
+
+    def _on_speak_replies_toggled(self, _enabled: bool) -> None:
+        self._persist_current_settings()
+
+    def _on_wake_word_toggled(self, enabled: bool) -> None:
+        if self.tray_wake_action is not None:
+            self.tray_wake_action.blockSignals(True)
+            self.tray_wake_action.setChecked(enabled)
+            self.tray_wake_action.blockSignals(False)
+        self.chat_panel.voice_assistant.set_wake_word_enabled(enabled)
+        self._persist_current_settings()
+
+    def _on_tray_wake_toggled(self, enabled: bool) -> None:
+        self.settings_page.wake_word_checkbox.setChecked(enabled)
+
+    def _on_wake_status_changed(self, status_text: str) -> None:
+        self.info_panel.set_wake_status(status_text)
+        if self.tray_icon is not None:
+            self.tray_icon.setToolTip(f"CAP AI — Wake Word: {status_text}")
+
+    def _on_startup_toggled(self, enabled: bool) -> None:
+        ok, message = set_startup_enabled(enabled)
+        self.settings_page.set_startup_feedback(message, ok)
+        if not ok:
+            self.settings_page.startup_checkbox.blockSignals(True)
+            self.settings_page.startup_checkbox.setChecked(not enabled)
+            self.settings_page.startup_checkbox.blockSignals(False)
+        self._persist_current_settings()
+
+    def _on_tray_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
+        if reason in (
+            QSystemTrayIcon.ActivationReason.Trigger,
+            QSystemTrayIcon.ActivationReason.DoubleClick,
+        ):
+            self.show_from_tray()
+
+    def show_from_tray(self) -> None:
+        """Restore and raise CAP AI from the background/system tray."""
+        self.showMaximized()
+        self.raise_()
+        self.activateWindow()
+
+    def exit_application(self) -> None:
+        """Fully shut down CAP AI, including tray and background wake-word listening."""
+        self._force_quit = True
+        self.close()
 
     def get_approved_folders(self) -> list[Path]:
-        """Return default user directories plus any user-approved project folders."""
+        """Return default user directories, screenshot dir, and user-approved project folders."""
         combined: list[Path] = []
-        for folder in self._default_approved_folders + self._user_approved_folders:
+        screenshot_dir = getattr(self.chat_panel, "_screenshot_dir", None)
+        candidates = list(self._default_approved_folders) + list(self._user_approved_folders)
+        if isinstance(screenshot_dir, Path):
+            candidates.append(screenshot_dir)
+        for folder in candidates:
             if folder not in combined:
                 combined.append(folder)
         return combined
 
     def _on_approved_folders_changed(self, folders: list[Path]) -> None:
         self._user_approved_folders = list(folders)
+        self._persist_current_settings()
 
     def switch_page(self, page_key: str) -> None:
         """Switch the central stacked view and sync sidebar highlight."""
@@ -126,6 +282,19 @@ class MainWindow(QMainWindow):
             self.switch_page("home")
 
     def closeEvent(self, event) -> None:
-        """Ensure any background search worker finishes cleanly before closing."""
-        self.chat_panel.shutdown_worker()
+        """Minimize to tray when wake-word background mode is active unless exiting."""
+        tray_ready = self.tray_icon is not None and self.tray_icon.isVisible()
+        keep_in_tray = (
+            not self._force_quit
+            and tray_ready
+            and self.chat_panel.voice_assistant.is_wake_word_enabled()
+        )
+        if keep_in_tray:
+            event.ignore()
+            self.hide()
+            return
+
+        self.chat_panel.shutdown_worker(shutting_down=True)
+        if self.tray_icon is not None:
+            self.tray_icon.hide()
         super().closeEvent(event)

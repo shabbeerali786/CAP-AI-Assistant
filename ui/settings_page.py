@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from modules.app_paths import AppSettings
 from ui import (
     APP_NAME,
     APP_SUBTITLE,
@@ -52,6 +53,8 @@ class SettingsPage(QWidget):
 
     clock_format_changed = Signal(bool)
     approved_folders_changed = Signal(list)
+    wake_word_toggled = Signal(bool)
+    startup_toggled = Signal(bool)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -108,6 +111,42 @@ class SettingsPage(QWidget):
         pref_layout.addWidget(self.clock_24h_checkbox)
         content_layout.addWidget(pref_card)
 
+        # Wake-Word & Windows Startup Preferences (Phase 7)
+        voice_startup_card = QFrame()
+        voice_startup_card.setObjectName("SettingRowCard")
+        vs_layout = QVBoxLayout(voice_startup_card)
+        vs_layout.setContentsMargins(18, 14, 18, 14)
+        vs_layout.setSpacing(8)
+
+        vs_title = QLabel("Voice Wake Word & Windows Startup")
+        vs_title.setObjectName("InfoLabel")
+
+        self.wake_word_checkbox = QCheckBox('Enable Offline "Hey CAP" Wake-Word Listening')
+        self.wake_word_checkbox.setObjectName("NeonToggle")
+        self.wake_word_checkbox.toggled.connect(self.wake_word_toggled.emit)
+
+        wake_note = QLabel(
+            'When enabled, CAP AI listens locally only for "Hey CAP" before activating command recognition.'
+        )
+        wake_note.setStyleSheet("color: #94A3B8; font-size: 12px;")
+        wake_note.setWordWrap(True)
+
+        self.startup_checkbox = QCheckBox("Start CAP AI with Windows (Minimized in Background)")
+        self.startup_checkbox.setObjectName("NeonToggle")
+        self.startup_checkbox.toggled.connect(self.startup_toggled.emit)
+
+        self.startup_feedback_label = QLabel("")
+        self.startup_feedback_label.setStyleSheet("color: #7DD3FC; font-size: 12px;")
+        self.startup_feedback_label.setWordWrap(True)
+        self.startup_feedback_label.hide()
+
+        vs_layout.addWidget(vs_title)
+        vs_layout.addWidget(self.wake_word_checkbox)
+        vs_layout.addWidget(wake_note)
+        vs_layout.addWidget(self.startup_checkbox)
+        vs_layout.addWidget(self.startup_feedback_label)
+        content_layout.addWidget(voice_startup_card)
+
         # Approved Project Folders for Phase 2 Smart File Search
         folders_card = QFrame()
         folders_card.setObjectName("SettingRowCard")
@@ -154,7 +193,8 @@ class SettingsPage(QWidget):
         cmd_summary = (
             "Mode: 100% Offline Local Command-Intent Engine\n"
             "Capabilities: Smart File Search, Allowlisted App Control, "
-            "Safe Laptop Automation (Confirmation for sensitive actions), and Offline Voice."
+            "Advanced Laptop Automation (Brightness, Media, CPU/RAM, Screenshot, "
+            "Wi-Fi/Bluetooth toggles, Lock/Sleep with confirmation), and Offline Voice."
         )
         content_layout.addWidget(_create_info_row_card("Command Engine", cmd_summary))
 
@@ -169,6 +209,36 @@ class SettingsPage(QWidget):
 
         scroll.setWidget(content)
         root.addWidget(scroll, 1)
+
+    def apply_settings(self, settings: AppSettings, startup_active: bool) -> None:
+        """Hydrate Settings controls from persisted AppSettings without emitting change signals."""
+        for cb, val in (
+            (self.clock_24h_checkbox, settings.use_24h_clock),
+            (self.wake_word_checkbox, settings.wake_word_enabled),
+            (self.startup_checkbox, startup_active),
+        ):
+            cb.blockSignals(True)
+            cb.setChecked(val)
+            cb.blockSignals(False)
+
+        self._project_folders.clear()
+        self.project_folders_list.clear()
+        for folder_str in settings.approved_folders:
+            folder_path = Path(folder_str)
+            try:
+                resolved = folder_path.resolve(strict=True)
+            except OSError:
+                continue
+            if resolved.is_dir() and resolved not in self._project_folders:
+                self._project_folders.append(resolved)
+                self.project_folders_list.addItem(str(resolved))
+
+    def set_startup_feedback(self, message: str, is_ok: bool) -> None:
+        """Show confirmation or error feedback after updating Windows startup."""
+        color = "#00E5FF" if is_ok else "#F87171"
+        self.startup_feedback_label.setStyleSheet(f"color: {color}; font-size: 12px;")
+        self.startup_feedback_label.setText(message)
+        self.startup_feedback_label.show()
 
     def add_project_folder(self, folder_path: Path) -> bool:
         """Add an existing directory to the user-approved project folders list."""

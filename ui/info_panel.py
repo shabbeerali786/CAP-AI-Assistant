@@ -9,6 +9,7 @@ from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QScrollArea, QVBoxLay
 from modules.app_launcher import is_launcher_available
 from modules.laptop_automation import is_laptop_automation_available
 from modules.speech_recognition import is_speech_recognition_available
+from modules.system_controls import is_brightness_available, is_radio_control_available
 from ui import APP_VERSION, SYSTEM_NAME, apply_neon_glow
 
 
@@ -82,6 +83,11 @@ class InfoPanel(QFrame):
             else "color: #64748B; font-size: 12px; font-weight: 600;"
         )
         status_layout.addWidget(self.automation_status)
+
+        self.wake_word_status = QLabel("Wake Word: Disabled")
+        self.wake_word_status.setWordWrap(True)
+        self.wake_word_status.setStyleSheet("color: #64748B; font-size: 12px; font-weight: 600;")
+        status_layout.addWidget(self.wake_word_status)
         outer_layout.addWidget(status_card)
 
         # Current Date and Time card
@@ -151,11 +157,17 @@ class InfoPanel(QFrame):
 
         speech_active = is_speech_recognition_available()
         tts_active = bool(QTextToSpeech.availableEngines())
+        brightness_active = is_brightness_available()
+        radio_active = is_radio_control_available()
 
         capabilities = [
             ("File Search & Open", True),
             ("Application Control", launcher_active),
             ("Laptop Automation", automation_active),
+            ("Media & Screenshot", automation_active),
+            ("Brightness Control", brightness_active),
+            ("Radio Toggles", radio_active),
+            ("Wake Word ('Hey CAP')", speech_active),
             ("Voice Recognition", speech_active),
             ("Text-to-Speech", tts_active),
             ("Local Intent Engine", True),
@@ -190,6 +202,15 @@ class InfoPanel(QFrame):
         """Toggle between 12-hour and 24-hour time formatting."""
         self._use_24h = enabled
         self._update_datetime()
+
+    def set_wake_status(self, status_text: str) -> None:
+        """Update the displayed 'Hey CAP' wake-word listener status."""
+        self.wake_word_status.setText(f"Wake Word: {status_text}")
+        is_active = "listening" in status_text.lower() or "activated" in status_text.lower()
+        color = "#00E5FF" if is_active else "#64748B"
+        self.wake_word_status.setStyleSheet(
+            f"color: {color}; font-size: 12px; font-weight: 600;"
+        )
 
     def _update_datetime(self) -> None:
         now = datetime.now()

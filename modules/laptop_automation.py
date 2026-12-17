@@ -10,6 +10,15 @@ from typing import Callable
 
 from PySide6.QtCore import QThread, Signal
 
+from modules.system_controls import (
+    adjust_brightness_message,
+    get_brightness_message,
+    get_cpu_ram_message,
+    send_media_command,
+    set_brightness_message,
+    set_radio_state,
+)
+
 
 class _SystemPowerStatus(ctypes.Structure):
     """Win32 SYSTEM_POWER_STATUS structure for battery telemetry."""
@@ -99,6 +108,84 @@ APPROVED_AUTOMATION_ACTIONS: dict[str, AutomationSpec] = {
         description="Put the Windows laptop into sleep mode",
         requires_confirmation=True,
     ),
+    "brightness_get": AutomationSpec(
+        action_id="brightness_get",
+        display_name="Check Brightness",
+        description="Check current laptop screen brightness level",
+        requires_confirmation=False,
+    ),
+    "brightness_set": AutomationSpec(
+        action_id="brightness_set",
+        display_name="Set Brightness",
+        description="Set laptop screen brightness percentage",
+        requires_confirmation=False,
+    ),
+    "brightness_up": AutomationSpec(
+        action_id="brightness_up",
+        display_name="Increase Brightness",
+        description="Increase laptop screen brightness by 15%",
+        requires_confirmation=False,
+    ),
+    "brightness_down": AutomationSpec(
+        action_id="brightness_down",
+        display_name="Decrease Brightness",
+        description="Decrease laptop screen brightness by 15%",
+        requires_confirmation=False,
+    ),
+    "media_play_pause": AutomationSpec(
+        action_id="media_play_pause",
+        display_name="Media Play/Pause",
+        description="Toggle media playback play/pause",
+        requires_confirmation=False,
+    ),
+    "media_next": AutomationSpec(
+        action_id="media_next",
+        display_name="Next Track",
+        description="Skip to the next media track",
+        requires_confirmation=False,
+    ),
+    "media_previous": AutomationSpec(
+        action_id="media_previous",
+        display_name="Previous Track",
+        description="Go back to the previous media track",
+        requires_confirmation=False,
+    ),
+    "cpu_ram_status": AutomationSpec(
+        action_id="cpu_ram_status",
+        display_name="CPU & RAM Info",
+        description="Check live CPU usage and physical RAM statistics",
+        requires_confirmation=False,
+    ),
+    "take_screenshot": AutomationSpec(
+        action_id="take_screenshot",
+        display_name="Screenshot Capture",
+        description="Capture a screenshot and save it to Pictures\\CAP AI Screenshots",
+        requires_confirmation=True,
+    ),
+    "wifi_enable": AutomationSpec(
+        action_id="wifi_enable",
+        display_name="Enable Wi-Fi",
+        description="Turn on the Windows Wi-Fi radio",
+        requires_confirmation=True,
+    ),
+    "wifi_disable": AutomationSpec(
+        action_id="wifi_disable",
+        display_name="Disable Wi-Fi",
+        description="Turn off the Windows Wi-Fi radio",
+        requires_confirmation=True,
+    ),
+    "bluetooth_enable": AutomationSpec(
+        action_id="bluetooth_enable",
+        display_name="Enable Bluetooth",
+        description="Turn on the Windows Bluetooth radio",
+        requires_confirmation=True,
+    ),
+    "bluetooth_disable": AutomationSpec(
+        action_id="bluetooth_disable",
+        display_name="Disable Bluetooth",
+        description="Turn off the Windows Bluetooth radio",
+        requires_confirmation=True,
+    ),
 }
 
 _VK_VOLUME_MUTE = 0xAD
@@ -150,12 +237,16 @@ def _get_storage_status_message() -> tuple[bool, str]:
     )
 
 
-def execute_automation_action(action_id: str, confirmed: bool = False) -> AutomationResult:
+def execute_automation_action(
+    action_id: str,
+    confirmed: bool = False,
+    param: int | None = None,
+) -> AutomationResult:
     """
     Execute an allowlisted Windows laptop automation action safely.
 
-    Sensitive actions (such as lock_screen and sleep_laptop) are refused unless confirmed=True.
-    Never uses shell=True or arbitrary terminal commands.
+    Sensitive actions (lock_screen, sleep_laptop, Wi-Fi/Bluetooth toggles, screenshot)
+    are refused unless confirmed=True. Never uses shell=True or arbitrary terminal commands.
     """
     spec = APPROVED_AUTOMATION_ACTIONS.get(action_id)
     if spec is None:
@@ -191,6 +282,10 @@ def execute_automation_action(action_id: str, confirmed: bool = False) -> Automa
             ok, msg = _get_storage_status_message()
             return AutomationResult(spec.action_id, spec.display_name, ok, msg)
 
+        if action_id == "cpu_ram_status":
+            ok, msg = get_cpu_ram_message()
+            return AutomationResult(spec.action_id, spec.display_name, ok, msg)
+
         if action_id == "volume_up":
             _send_media_key(_VK_VOLUME_UP, repeat=2)
             return AutomationResult(spec.action_id, spec.display_name, True, "System volume increased.")
@@ -203,6 +298,41 @@ def execute_automation_action(action_id: str, confirmed: bool = False) -> Automa
             _send_media_key(_VK_VOLUME_MUTE, repeat=1)
             return AutomationResult(spec.action_id, spec.display_name, True, "System audio mute toggled.")
 
+        if action_id == "brightness_get":
+            ok, msg = get_brightness_message()
+            return AutomationResult(spec.action_id, spec.display_name, ok, msg)
+
+        if action_id == "brightness_set":
+            if param is None:
+                return AutomationResult(
+                    spec.action_id,
+                    spec.display_name,
+                    False,
+                    "Please specify a brightness percentage between 0 and 100.",
+                )
+            ok, msg = set_brightness_message(param)
+            return AutomationResult(spec.action_id, spec.display_name, ok, msg)
+
+        if action_id == "brightness_up":
+            ok, msg = adjust_brightness_message(15)
+            return AutomationResult(spec.action_id, spec.display_name, ok, msg)
+
+        if action_id == "brightness_down":
+            ok, msg = adjust_brightness_message(-15)
+            return AutomationResult(spec.action_id, spec.display_name, ok, msg)
+
+        if action_id == "media_play_pause":
+            ok, msg = send_media_command("play_pause")
+            return AutomationResult(spec.action_id, spec.display_name, ok, msg)
+
+        if action_id == "media_next":
+            ok, msg = send_media_command("next")
+            return AutomationResult(spec.action_id, spec.display_name, ok, msg)
+
+        if action_id == "media_previous":
+            ok, msg = send_media_command("previous")
+            return AutomationResult(spec.action_id, spec.display_name, ok, msg)
+
         if action_id == "wifi_settings":
             os.startfile("ms-settings:network-wifi")
             return AutomationResult(spec.action_id, spec.display_name, True, "Wi-Fi settings opened.")
@@ -210,6 +340,22 @@ def execute_automation_action(action_id: str, confirmed: bool = False) -> Automa
         if action_id == "bluetooth_settings":
             os.startfile("ms-settings:bluetooth")
             return AutomationResult(spec.action_id, spec.display_name, True, "Bluetooth settings opened.")
+
+        if action_id == "wifi_enable":
+            ok, msg = set_radio_state("wifi", True)
+            return AutomationResult(spec.action_id, spec.display_name, ok, msg)
+
+        if action_id == "wifi_disable":
+            ok, msg = set_radio_state("wifi", False)
+            return AutomationResult(spec.action_id, spec.display_name, ok, msg)
+
+        if action_id == "bluetooth_enable":
+            ok, msg = set_radio_state("bluetooth", True)
+            return AutomationResult(spec.action_id, spec.display_name, ok, msg)
+
+        if action_id == "bluetooth_disable":
+            ok, msg = set_radio_state("bluetooth", False)
+            return AutomationResult(spec.action_id, spec.display_name, ok, msg)
 
         if action_id == "lock_screen":
             locked = ctypes.windll.user32.LockWorkStation()
@@ -258,17 +404,22 @@ class AutomationWorker(QThread):
         self,
         action_id: str,
         confirmed: bool = False,
-        executor_fn: Callable[[str, bool], AutomationResult] | None = None,
+        param: int | None = None,
+        executor_fn: Callable[..., AutomationResult] | None = None,
         parent=None,
     ):
         super().__init__(parent)
         self.action_id = action_id
         self.confirmed = confirmed
+        self.param = param
         self._executor_fn = executor_fn or execute_automation_action
 
     def run(self) -> None:
         try:
-            result = self._executor_fn(self.action_id, self.confirmed)
+            if self.param is not None:
+                result = self._executor_fn(self.action_id, self.confirmed, self.param)
+            else:
+                result = self._executor_fn(self.action_id, self.confirmed)
         except Exception as exc:
             spec = APPROVED_AUTOMATION_ACTIONS.get(self.action_id)
             name = spec.display_name if spec else self.action_id
